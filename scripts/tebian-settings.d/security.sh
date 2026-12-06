@@ -446,9 +446,12 @@ ssh_toggle() {
     local was=off
     systemctl is-active --quiet ssh && was=on
     if [ "$was" = off ]; then
-        $TERM_CMD bash -c '
+        SECMOD="$(security_module)" $TERM_CMD bash -c '
         echo "Enabling SSH Server..."
         sudo apt update && sudo apt install -y openssh-server
+        # Key-only when there is a key to log in with (passwords otherwise,
+        # so the machine stays reachable)
+        [ -f "$SECMOD" ] && bash "$SECMOD" ssh-default
         sudo systemctl enable --now ssh
         if sudo ufw status 2>/dev/null | grep -q "Status: active"; then
             for p in $(sudo sshd -T 2>/dev/null | awk "\$1 == \"port\" { print \$2 }"); do

@@ -432,10 +432,10 @@ docker_create_menu() {
                 'apk add --no-cache openssh && ssh-keygen -A && mkdir -p /root/.ssh && printf "%s\n" "$AUTH_KEYS" > /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys && printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\n" >> /etc/ssh/sshd_config && exec /usr/sbin/sshd -D')
             post_msg="SSH: ssh root@localhost -p 2222 (logs in with your SSH key)"
         else
-            secret=$(docker_random_secret)
-            run_args=(-p 127.0.0.1:2222:22 -e ROOT_PW "$image" sh -c \
-                'apk add --no-cache openssh && ssh-keygen -A && echo "root:$ROOT_PW" | chpasswd && echo "PermitRootLogin yes" >> /etc/ssh/sshd_config && exec /usr/sbin/sshd -D')
-            post_msg="SSH: ssh root@localhost -p 2222"
+            # Key login only: no root password, ever. Without a key there is
+            # nothing safe to log in with, so make one first.
+            tnotify "Docker" "Alpine SSH needs an SSH key — create one with: ssh-keygen -t ed25519"
+            return
         fi
     elif [[ "$CR_CHOICE" =~ "Nginx" ]]; then
         image="nginx:alpine"

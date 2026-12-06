@@ -2,7 +2,16 @@
 # ==============================================================================
 # TEBIAN SECURITY MODULE
 # Usage: bash security.sh [minimal|standard|hardened|paranoid|paranoid-off|tor-on|tor-off|
-#                         dns-on [quad9|cloudflare]|dns-off|mac-on|mac-off|ssh-keyonly|ssh-password]
+#                         dns-on [quad9|cloudflare]|dns-off|mac-on|mac-off|ssh-keyonly|ssh-password|
+#                         ssh-default]
+#
+# SSH passwords default to OFF once there is a key to log in with: the
+# standard and hardened profiles (and turning on Remote Access in Settings)
+# make SSH key-only when ~/.ssh/authorized_keys holds a key. With no key,
+# passwords stay on — turning them off would lock out a headless machine —
+# until a key is added. Choosing "Key-Only Login: OFF" in Settings
+# (ssh-password) is remembered and respected; minimal leaves SSH as Debian
+# ships it.
 # ==============================================================================
 
 set -euo pipefail
@@ -24,6 +33,8 @@ TOR_RULES=/etc/tebian-tor-iptables.sh
 # else there (cloud-init's 50-cloud-init.conf turns passwords on)
 SSH_KEYONLY=/etc/ssh/sshd_config.d/00-tebian-keyonly.conf
 SSH_KEYONLY_OLD=/etc/ssh/sshd_config.d/99-tebian-keyonly.conf
+# Present when the user explicitly turned password logins back on
+SSH_PW_OPTIN=/etc/tebian/ssh-passwords-allowed
 
 # --- Helper functions ---
 
@@ -140,9 +151,6 @@ remove_hardening() {
         sudo sysctl --system >/dev/null 2>&1 || true
         log_info "Removed hardened kernel settings (defaults fully return after a reboot)"
     fi
-    if [ -f "$SSH_KEYONLY" ] || [ -f "$SSH_KEYONLY_OLD" ]; then
-        ssh_password_on
-    fi
 }
 
 ssh_reload() {
@@ -186,6 +194,7 @@ ssh_keyonly_on() {
     fi
     ssh_reload
     if [ "$(sshd_password_auth)" = no ]; then
+        sudo rm -f "$SSH_PW_OPTIN"
         log_info "SSH set to key-only authentication"
     else
         log_warn "SSH still accepts passwords — another file in /etc/ssh overrides it."
@@ -194,7 +203,28 @@ ssh_keyonly_on() {
     fi
 }
 
+# The default: key-only when there's a key to log in with, unless the user
+# turned passwords back on themselves. No key: passwords stay on (safe
+# fallback against a lockout), with a note on how to switch.
+ssh_default() {
+    if [ -f "$SSH_PW_OPTIN" ]; then
+        log_info "SSH password logins kept on (turned on in Settings)"
+        return 0
+    fi
+    if has_ssh_key; then
+        ssh_keyonly_on || true
+    else
+        log_info "SSH password login stays on: no key in $(ssh_user_home)/.ssh/authorized_keys yet."
+        log_info "Add one (ssh-copy-id), then: Settings > Security > SSH Key-Only Login."
+    fi
+}
+
+# ssh_password_on [remember] — "remember" records the user's explicit choice
 ssh_password_on() {
+    if [ "${1:-}" = remember ]; then
+        sudo mkdir -p "${SSH_PW_OPTIN%/*}"
+        sudo touch "$SSH_PW_OPTIN"
+    fi
     sudo rm -f "$SSH_KEYONLY" "$SSH_KEYONLY_OLD"
     ssh_reload
     log_info "SSH password logins allowed again"
@@ -272,6 +302,9 @@ apply_standard() {
     firejail_symlink chromium-browser
     firejail_symlink google-chrome-stable
 
+    # Password SSH off when there's a key to log in with (see the header)
+    ssh_default
+
     log_info "Standard profile applied"
 }
 
@@ -304,8 +337,9 @@ EOF
     sudo sysctl -e -p /etc/sysctl.d/99-tebian-hardening.conf
     log_info "Extended kernel hardening applied"
 
-    # SSH key-only (refused, with a note, when there's no key to log in with)
-    ssh_keyonly_on || true
+    # SSH key-only even if passwords were turned back on (refused, with a
+    # note, when there's no key to log in with). Standard may have done it.
+    [ -f "$SSH_KEYONLY" ] || ssh_keyonly_on || true
 
     log_info "Hardened profile applied"
 }
@@ -717,7 +751,9 @@ revert_paranoid_routing() {
 }
 
 case "$PROFILE" in
-    minimal)      leave_paranoid; remove_hardening; apply_minimal ;;
+    minimal)      leave_paranoid; remove_hardening
+                  if [ -f "$SSH_KEYONLY" ] || [ -f "$SSH_KEYONLY_OLD" ]; then ssh_password_on; fi
+                  apply_minimal ;;
     standard)     leave_paranoid; remove_hardening; apply_standard ;;
     hardened)     leave_paranoid; apply_hardened ;;
     paranoid)     apply_paranoid ;;
@@ -729,10 +765,11 @@ case "$PROFILE" in
     mac-on)       enable_mac_randomization ;;
     mac-off)      disable_mac_randomization ;;
     ssh-keyonly)  ssh_keyonly_on ;;
-    ssh-password) ssh_password_on ;;
+    ssh-password) ssh_password_on remember ;;
+    ssh-default)  ssh_default ;;
     *)
         log_error "Unknown profile: $PROFILE"
-        echo "Usage: bash security.sh [minimal|standard|hardened|paranoid|paranoid-off|tor-on|tor-off|dns-on [quad9|cloudflare]|dns-off|mac-on|mac-off|ssh-keyonly|ssh-password]"
+        echo "Usage: bash security.sh [minimal|standard|hardened|paranoid|paranoid-off|tor-on|tor-off|dns-on [quad9|cloudflare]|dns-off|mac-on|mac-off|ssh-keyonly|ssh-password|ssh-default]"
         exit 1
         ;;
 esac

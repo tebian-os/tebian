@@ -801,9 +801,12 @@ software_menu() {
     elif [[ "$A_CHOICE" =~ "Install Heroic" ]]; then
         $TERM_CMD bash -c '
             fail() { echo ""; echo "❌ $1"; read -p "Press Enter..."; exit 1; }
+            # Pinned release + SHA-256 (GitHub asset digests, re-checked by
+            # download). Bump version and both sums together.
+            HEROIC_VER=2.22.4
             case "$(dpkg --print-architecture)" in
-                amd64) asset=x86_64 ;;
-                arm64) asset=arm64 ;;
+                amd64) asset=x86_64; sum=1664fc3c8e746325f049273272a0eae5a7f653bd3eb4534c2e2a26ef90086e99 ;;
+                arm64) asset=arm64;  sum=a637b2a1351607a6d0b955954a832d964ba261c9460398ac7bb3589e047fb58e ;;
                 *) fail "Heroic publishes no build for this CPU." ;;
             esac
             # AppImages mount themselves with FUSE 2, which Debian no longer
@@ -812,16 +815,18 @@ software_menu() {
             sudo apt update
             sudo apt install -y libfuse2t64 || sudo apt install -y libfuse2 || fail "Could not install FUSE 2."
             echo ""
-            HEROIC_VER=$(curl -fsSL https://api.github.com/repos/Heroic-Games-Launcher/HeroicGamesLauncher/releases/latest | grep -oP "\"tag_name\": \"v\K[^\"]*")
-            [ -n "$HEROIC_VER" ] || fail "Could not look up the latest Heroic release."
             echo "Downloading Heroic $HEROIC_VER ($asset)..."
             mkdir -p ~/Applications
-            if curl --proto "=https" -fL -o ~/Applications/Heroic.AppImage "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/download/v${HEROIC_VER}/Heroic-${HEROIC_VER}-linux-${asset}.AppImage"; then
-                chmod +x ~/Applications/Heroic.AppImage
-            else
-                rm -f ~/Applications/Heroic.AppImage
+            tmp=$(mktemp ~/Applications/.Heroic.XXXXXX) || fail "Could not create a temporary file."
+            if ! curl --proto "=https" -fL -o "$tmp" "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/download/v${HEROIC_VER}/Heroic-${HEROIC_VER}-linux-${asset}.AppImage"; then
+                rm -f "$tmp"
                 fail "Download failed — check your connection or the release page."
             fi
+            if ! echo "$sum  $tmp" | sha256sum -c --quiet - >/dev/null 2>&1; then
+                rm -f "$tmp"
+                fail "The Heroic download does not match its pinned SHA-256 — not installed."
+            fi
+            chmod +x "$tmp" && mv "$tmp" ~/Applications/Heroic.AppImage
             mkdir -p ~/.local/share/applications
             cat > ~/.local/share/applications/heroic.desktop << DESKEOF
 [Desktop Entry]
@@ -877,6 +882,12 @@ DESKEOF
             trap "rm -rf \"$tmp\"" EXIT
             curl --proto "=https" -fSL -o "$tmp/mc.tar.gz" https://launcher.mojang.com/download/Minecraft.tar.gz ||
                 fail "Download failed."
+            # Mojang serves this at an unversioned URL. Pinned to the build
+            # Tebian checked (Oct 2024); if Mojang replaces it, this refuses
+            # rather than run an unchecked binary, until Tebian pins the new one.
+            echo "695269281547bbbcf47fe74633027a0e4ddc13a61060c686a7217e85d314e45e  $tmp/mc.tar.gz" |
+                sha256sum -c --quiet - >/dev/null 2>&1 ||
+                fail "Mojang'"'"'s launcher download has changed since Tebian last checked it (SHA-256 mismatch), so it was not installed. Update Tebian (tebian-update), or install it yourself from minecraft.net."
             tar -xzf "$tmp/mc.tar.gz" -C "$tmp" && [ -x "$tmp/minecraft-launcher/minecraft-launcher" ] ||
                 fail "The download is not the launcher Mojang usually ships."
             mkdir -p ~/Games
@@ -919,6 +930,15 @@ DESKEOF
             # Private temp file: a fixed /tmp name can be planted by another user
             zip=\$(mktemp --suffix=.zip) || exit 1
             curl --proto '=https' -fSL -o \"\$zip\" https://dl.pokemmo.com/PokeMMO-Client.zip || { rm -f \"\$zip\"; echo 'Download failed.'; read -p 'Press Enter...'; exit 1; }
+            # Unversioned URL, pinned to the client Tebian checked (Nov 2026).
+            # PokeMMO updates itself once installed; a newer zip is refused
+            # until Tebian pins it, rather than run unchecked.
+            if ! echo \"c4f776c87e979e5d88875a16ece22685787edada3cd34048fcb96ac77a2e0690  \$zip\" | sha256sum -c --quiet - >/dev/null 2>&1; then
+                rm -f \"\$zip\"
+                echo 'PokeMMO-Client.zip has changed since Tebian last checked it (SHA-256 mismatch), so it was not installed.'
+                echo 'Update Tebian (tebian-update), or install it yourself from pokemmo.com.'
+                read -p 'Press Enter...'; exit 1
+            fi
             echo 'Extracting...'
             unzip -o \"\$zip\" -d ~/Games/PokeMMO
             rm -f \"\$zip\"

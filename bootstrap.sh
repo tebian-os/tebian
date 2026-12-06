@@ -164,6 +164,11 @@ case "$choice" in
             sudo ufw --force enable
             sudo systemctl enable --now fail2ban
             echo "  ✓ Firewall active (SSH allowed)"
+            # Password SSH off when this account already has a key in
+            # authorized_keys; left on otherwise so the server stays reachable
+            if [ -f "$TEBIAN_DIR/modules/core/security.sh" ]; then
+                bash "$TEBIAN_DIR/modules/core/security.sh" ssh-default || true
+            fi
         fi
         
         echo ""
