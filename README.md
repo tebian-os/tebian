@@ -12,14 +12,15 @@ between. Everything is plain, readable bash.
 
 ### From the ISO (x86_64 PCs)
 
-Download the latest ISO and its checksum from
-[GitHub Releases](https://github.com/tebian-os/tebian/releases/latest), verify
-it, and write it to a USB stick (Ventoy, Rufus in DD mode, balenaEtcher, or
-`dd` all work):
+Download `tebian.iso`, `SHA256SUMS` and its two signatures from
+[GitHub Releases](https://github.com/tebian-os/tebian/releases/latest), check
+the signatures (see [Verifying a release](#verifying-a-release)), then the
+checksum, and write it to a USB stick (Ventoy, Rufus in DD mode,
+balenaEtcher, or `dd` all work):
 
 ```bash
-sha256sum -c tebian-*.iso.sha256
-sudo dd if=tebian-YYYYMMDD.iso of=/dev/sdX bs=4M status=progress oflag=sync
+sha256sum -c --ignore-missing SHA256SUMS
+sudo dd if=tebian.iso of=/dev/sdX bs=4M status=progress oflag=sync
 ```
 
 The ISO boots on UEFI and legacy BIOS machines. The live session logs in
@@ -51,6 +52,44 @@ images built on trixie — this is the way to install on ARM boards. It asks
 whether to set up the Tebian desktop or a hardened headless server. Run it
 again on an installed machine and it updates Tebian (or, with Repair,
 re-runs the desktop setup) without resetting your settings.
+
+The installer only installs a release whose `SHA256SUMS` carries valid
+signatures from both Tebian release keys (built into `install.sh`), and whose
+tarball matches it; anything else stops the install before it changes the
+system. `tebian-update` checks every update the same way.
+`TEBIAN_CHANNEL=main` (the development branch) is the one exception: it is
+unsigned and says so.
+
+#### Verify before you run
+
+`curl | bash` trusts tebian.org and GitHub for the script itself. To check it
+first, verify a signed release and run the installer from it:
+
+```bash
+v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/tebian-os/tebian/releases/latest | sed 's|.*/tag/||')
+for f in SHA256SUMS SHA256SUMS.ed25519.sig SHA256SUMS.mldsa65.sig tebian-src.tar.gz; do
+    curl -fsSLO "https://github.com/tebian-os/tebian/releases/download/$v/$f"
+done
+# check both signatures as in "Verifying a release" below, then:
+sha256sum -c --ignore-missing SHA256SUMS
+tar xzf tebian-src.tar.gz && less tebian/install.sh && bash tebian/install.sh
+```
+
+#### Fleets
+
+`install.sh --repo <git-url>` installs your own fork as a git checkout that
+`tebian-update` keeps pulling. Only SSH-signed commits or tags are accepted:
+
+```bash
+echo 'ops@example.com ssh-ed25519 AAAA...' > allowed_signers   # your signing key(s)
+curl -fsSL https://tebian.org/install | bash -s -- \
+    --repo https://git.example.com/org/tebian.git --ref v1.2.0 --signers ./allowed_signers
+```
+
+Sign with `git config gpg.format ssh` + `git tag -s` (or `git commit -S`). The
+checkout must be signed by a key in the file (or the Tebian release key);
+later pulls are checked against the same keys
+(`~/.config/tebian/fleet-allowed-signers`) before the tree moves.
 
 The choices you make in Settings (theme, security profile, Tor, DNS
 privacy) are recorded per machine in `~/.config/tebian/machine.conf`, layered
@@ -120,6 +159,48 @@ commit in `/etc/tebian-release`; without it the working tree ships as-is,
 which is meant for development. A `.sha256` file is written next to the ISO.
 Test boots: `bash tebian-os/scripts/test-vm.sh --boot-only` (add `--bios` or
 `--secureboot`).
+
+## Verifying a release
+
+Every release's `SHA256SUMS` is signed twice, with keys kept offline:
+
+| Signature | Key (in [`keys/`](./keys)) | Check with |
+|---|---|---|
+| `SHA256SUMS.ed25519.sig` | `tebian-release-ed25519.pub` — `SHA256:8/XCshwzOJkBTPHuzjBJidGuSD1DGHkYCrHrrRMo9cA` | `ssh-keygen` (openssh-client) |
+| `SHA256SUMS.mldsa65.sig` | `tebian-release-mldsa65.pub.pem` (ML-DSA-65, post-quantum) — DER SHA-256 `33593d3094602536625310e19d7dceac2f8ebff7d43e7742984e0c62e168d4ec` | OpenSSL 3.5+ (Debian 13) |
+
+Get the keys from this repository (and compare the fingerprints above), not
+from the release page you are checking:
+
+```bash
+echo "release@tebian.org namespaces=\"tebian-release\" $(cut -d' ' -f1,2 tebian-release-ed25519.pub)" > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I release@tebian.org -n tebian-release \
+    -s SHA256SUMS.ed25519.sig < SHA256SUMS
+openssl pkeyutl -verify -rawin -pubin -inkey tebian-release-mldsa65.pub.pem \
+    -pkeyopt context-string:tebian-release -in SHA256SUMS -sigfile SHA256SUMS.mldsa65.sig
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Both must succeed. `install.sh` and `tebian-update` require both too. Only
+on a system whose OpenSSL is older than 3.5 (not a supported release; only
+reachable with `TEBIAN_FORCE=1`) do they fall back to the Ed25519 signature
+alone, with a warning — Ed25519 is required everywhere.
+
+### Signing a release (maintainers)
+
+Put the release files (`tebian.iso`, …) in a folder, then:
+
+```bash
+scripts/sign-release.sh --keys <private-key-file> --src v3.8.0 <release-dir>
+gh release upload v3.8.0 <release-dir>/{tebian-src.tar.gz,SHA256SUMS,SHA256SUMS.ed25519.sig,SHA256SUMS.mldsa65.sig} …
+```
+
+`--src` builds `tebian-src.tar.gz` with `git archive --prefix=tebian/`; the
+script writes `SHA256SUMS`, signs it with both keys, and checks the result
+against `keys/`. The private keys live in the password manager, never in
+this repo (`--keys` may be given twice, e.g. `--keys <(bw get notes …)`).
+Upload the signatures before the release is marked latest: installs refuse
+an unsigned latest release.
 
 ## Uninstall
 
