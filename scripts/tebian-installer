@@ -1982,7 +1982,7 @@ GTK4EOF
                 name=$(basename "$script")
                 [ -d "$script" ] && continue
                 case "$name" in
-                    desktop.sh|build-iso.sh|uninstall.sh|tebian-installer) continue ;;
+                    desktop.sh|build-iso.sh|uninstall.sh|tebian-installer|sign-release.sh) continue ;;
                     *) cp "$script" "$user_home/.local/bin/" ;;
                 esac
             done

@@ -157,7 +157,7 @@ if [ -d "$TEBIAN_DIR/scripts" ]; then
         [ -d "$script" ] && continue
         name=$(basename "$script")
         case "$name" in
-            desktop.sh|build-iso.sh|uninstall.sh|tebian-installer|test-vm.sh) continue ;;
+            desktop.sh|build-iso.sh|uninstall.sh|tebian-installer|test-vm.sh|sign-release.sh) continue ;;
             *) replace_file "$script" "$LOCAL_BIN/$name"; chmod +x "$LOCAL_BIN/$name" ;;
         esac
     done

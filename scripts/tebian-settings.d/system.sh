@@ -52,18 +52,27 @@ temple_os() {
             echo '  QEMU not found. Installing...'
             sudo apt update && sudo apt install -y qemu-system-x86 qemu-utils
         fi
-        TEMPLE_ISO=\"/tmp/TempleOS.iso\"
-        if [ ! -f \"\$TEMPLE_ISO\" ]; then
-            echo '  Downloading TempleOS ISO (~20MB)...'
-            curl -fSL 'https://archive.org/download/TempleOS_ISO_Archive/TOS_Distro.ISO' \\
-                -o \"\$TEMPLE_ISO\" 2>/dev/null || \\
-            curl -fSL 'https://templeos.org/Downloads/TOS_Distro.ISO' \\
-                -o \"\$TEMPLE_ISO\" || {
-                echo '  Download failed. Try manually:'
-                echo '  https://archive.org/details/TempleOS_ISO_Archive'
+        # In the user's cache, not a fixed /tmp name another user could
+        # plant; checked against the pinned SHA-256 every launch
+        TEMPLE_ISO=\"\${XDG_CACHE_HOME:-\$HOME/.cache}/tebian/TempleOS.iso\"
+        TEMPLE_SHA=3c68ca395d0b64f779f1ffa330e2685798b17862e3c36ae4e349537fd676b40b
+        mkdir -p \"\${TEMPLE_ISO%/*}\"
+        if ! echo \"\$TEMPLE_SHA  \$TEMPLE_ISO\" | sha256sum -c --quiet - >/dev/null 2>&1; then
+            rm -f \"\$TEMPLE_ISO\" \"\$TEMPLE_ISO.part\"
+            echo '  Downloading TempleOS ISO (~17MB)...'
+            if ! curl --proto '=https' -fSL 'https://templeos.org/Downloads/TOS_Distro.ISO' -o \"\$TEMPLE_ISO.part\"; then
+                rm -f \"\$TEMPLE_ISO.part\"
+                echo '  Download failed. Try again later.'
                 read -p '  Press Enter...'
                 exit 1
-            }
+            fi
+            if ! echo \"\$TEMPLE_SHA  \$TEMPLE_ISO.part\" | sha256sum -c --quiet - >/dev/null 2>&1; then
+                rm -f \"\$TEMPLE_ISO.part\"
+                echo '  The download does not match the pinned SHA-256 of TOS_Distro.ISO — not started.'
+                read -p '  Press Enter...'
+                exit 1
+            fi
+            mv \"\$TEMPLE_ISO.part\" \"\$TEMPLE_ISO\"
         fi
         echo ''
         echo '  Launching TempleOS (live mode)...'

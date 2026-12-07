@@ -13,10 +13,13 @@
 #                      (or TEBIAN_ALLOW_DOWNGRADE=1)
 #
 # Channel: TEBIAN_CHANNEL in machine.conf / tebian.conf (or the environment)
-#   stable (default)  latest GitHub release, checked against its SHA256SUMS
-#   main              development branch, unverified
+#   stable (default)  latest GitHub release; its SHA256SUMS must carry valid
+#                     Ed25519 + ML-DSA-65 signatures from the keys built in here
+#   main              development branch, unsigned and unverified
 # A git checkout of ~/Tebian that tracks a remote (fleet or dev machine) is
-# updated with git pull.
+# updated with git pull. A fleet installed by install.sh --repo only takes a
+# new tip whose commit is SSH-signed by a key in
+# ~/.config/tebian/fleet-allowed-signers.
 # ==============================================================================
 
 set -euo pipefail
@@ -54,7 +57,7 @@ for arg in "$@"; do
 done
 
 # Scripts that live in the repo but don't belong in ~/.local/bin
-SKIP_SCRIPTS="desktop.sh build-iso.sh uninstall.sh tebian-installer test-vm.sh"
+SKIP_SCRIPTS="desktop.sh build-iso.sh uninstall.sh tebian-installer test-vm.sh sign-release.sh"
 # Removed from Tebian in earlier releases; an old ~/.local/bin may still
 # carry them, and there is no manifest yet to reveal them as stale
 RETIRED_SCRIPTS="tebian-tidy-home tebian-xdg.conf tebian-edge-snap"
@@ -80,42 +83,179 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$STATE_DIR"
 
 # --- Download ----------------------------------------------------------------
+# >>> tebian-release-verify ----------------------------------------------------
+# Kept identical in install.sh and scripts/tebian-update (tests/run.sh checks):
+# install.sh runs via curl | bash and can't source a library.
+#
+# Every release's SHA256SUMS is signed twice, offline, and BOTH must verify:
+#   Ed25519    ssh-keygen -Y verify (openssh-client)      always required
+#   ML-DSA-65  openssl pkeyutl -verify (OpenSSL >= 3.5)   required wherever
+#              OpenSSL can check it, which is every release Tebian supports
+#              (Debian 13 trixie ships OpenSSL 3.5). Only an older system
+#              forced through with TEBIAN_FORCE=1 falls back to Ed25519 alone,
+#              and says so.
+# The public keys below are copies of keys/ in the repo. Anything unsigned,
+# badly signed or missing a signature is refused — there is no fallback.
+TEBIAN_SIG_NS="tebian-release"
+TEBIAN_SIG_PRINCIPAL="release@tebian.org"
+TEBIAN_ED25519_PUB="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFyC1E318naqEVXSqDSnk1Jmcp0fgaKumwvzib4kUZKV"
+TEBIAN_MLDSA65_PUB="-----BEGIN PUBLIC KEY-----
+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
+ahBLkRxE
+-----END PUBLIC KEY-----"
+
+tv_fail() { echo -e "${RED:-}  ✗ $*${NC:-}" >&2; return 1; }
+
+# tv_need <command> <package> — a missing verification tool comes from
+# Debian's own (apt-signed) archive; without it, nothing is installed
+tv_need() {
+    command -v "$1" >/dev/null 2>&1 && return 0
+    echo "  Installing $2 (needed to check the release signature)..." >&2
+    local sudo=""
+    [ "$(id -u)" = 0 ] || sudo=sudo
+    { $sudo apt-get update -qq && $sudo apt-get install -y -qq "$2"; } >/dev/null || true
+    command -v "$1" >/dev/null 2>&1 ||
+        tv_fail "$1 is missing and $2 could not be installed — can't verify the release, refusing."
+}
+
+# tv_verify_sums <dir> — <dir>/SHA256SUMS against both signatures beside it
+tv_verify_sums() {
+    local d="$1" f
+    for f in SHA256SUMS SHA256SUMS.ed25519.sig SHA256SUMS.mldsa65.sig; do
+        [ -s "$d/$f" ] || { tv_fail "$f is missing — this release is not signed. Refusing."; return 1; }
+    done
+    tv_need ssh-keygen openssh-client || return 1
+    printf '%s namespaces="%s" %s\n' "$TEBIAN_SIG_PRINCIPAL" "$TEBIAN_SIG_NS" "$TEBIAN_ED25519_PUB" \
+        > "$d/allowed_signers"
+    if ! ssh-keygen -Y verify -f "$d/allowed_signers" -I "$TEBIAN_SIG_PRINCIPAL" -n "$TEBIAN_SIG_NS" \
+            -s "$d/SHA256SUMS.ed25519.sig" < "$d/SHA256SUMS" >/dev/null 2>&1; then
+        tv_fail "The Ed25519 signature on SHA256SUMS is INVALID (tampered, or not signed by Tebian). Refusing."
+        return 1
+    fi
+    tv_need openssl openssl || return 1
+    if openssl list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-65'; then
+        printf '%s\n' "$TEBIAN_MLDSA65_PUB" > "$d/mldsa65.pub.pem"
+        if ! openssl pkeyutl -verify -rawin -pubin -inkey "$d/mldsa65.pub.pem" \
+                -pkeyopt "context-string:$TEBIAN_SIG_NS" -in "$d/SHA256SUMS" \
+                -sigfile "$d/SHA256SUMS.mldsa65.sig" >/dev/null 2>&1; then
+            tv_fail "The ML-DSA-65 signature on SHA256SUMS is INVALID (tampered, or not signed by Tebian). Refusing."
+            return 1
+        fi
+        echo -e "${GREEN:-}  ✓ Release signatures verified (Ed25519 + ML-DSA-65)${NC:-}" >&2
+    else
+        echo -e "${YELLOW:-}  ⚠ $(openssl version 2>/dev/null | cut -d" " -f1,2) can't check ML-DSA (needs 3.5+, as in Debian 13): verified the Ed25519 signature only.${NC:-}" >&2
+    fi
+}
+
+# tv_check_file <dir> <name> — <dir>/<name> must match its one line in the
+# (already verified) <dir>/SHA256SUMS
+tv_check_file() {
+    local expected
+    expected=$(awk -v n="$2" '$2 == n || $2 == "*" n { print $1 }' "$1/SHA256SUMS")
+    if [ -z "$expected" ] || [ "$(printf '%s\n' "$expected" | wc -l)" -ne 1 ]; then
+        tv_fail "SHA256SUMS has no single entry for $2 — refusing."
+        return 1
+    fi
+    if ! echo "$expected  $1/$2" | sha256sum -c --quiet - >/dev/null 2>&1; then
+        tv_fail "$2 does not match the signed SHA256SUMS — corrupted or tampered with. Refusing."
+        return 1
+    fi
+    echo -e "${GREEN:-}  ✓ $2 matches the signed checksum${NC:-}" >&2
+}
+
+# tv_git_verify <repo> <rev> <allowed_signers-file> — the commit (or annotated
+# tag) <rev> must carry an SSH signature from a key in the file
+tv_git_verify() {
+    local repo="$1" rev="$2" signers="$3" kind
+    tv_need ssh-keygen openssh-client || return 1
+    [ -s "$signers" ] || { tv_fail "No allowed signers to check $rev against — refusing."; return 1; }
+    kind=$(git -C "$repo" cat-file -t "$rev" 2>/dev/null) || kind=""
+    case "$kind" in
+        tag)    git -C "$repo" -c gpg.ssh.allowedSignersFile="$signers" verify-tag "$rev" >/dev/null 2>&1 ;;
+        commit) git -C "$repo" -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$rev" >/dev/null 2>&1 ;;
+        *)      false ;;
+    esac || { tv_fail "$rev ($kind) in $repo has no valid signature from an allowed signer. Refusing."; return 1; }
+    echo -e "${GREEN:-}  ✓ Signed $kind verified ($rev)${NC:-}" >&2
+}
+# <<< tebian-release-verify ----------------------------------------------------
 # Same channel logic as install.sh (kept in sync by hand: install.sh runs via
-# curl | bash and can't source a library). Verification happens before
-# anything on disk changes, so a dropped connection leaves the system as it was.
+# curl | bash and can't source a library). Verification — both signatures on
+# SHA256SUMS, then the tarball's checksum, then VERSION against the tag —
+# happens before anything on disk changes, so a bad or interrupted download
+# leaves the system as it was.
 fetch_tebian() {
-    local work="$1" tarball="$1/tebian-src.tar.gz" tag expected top
+    local work="$1" tarball="$1/tebian-src.tar.gz" tag="" top f version
 
     if [ -n "${TEBIAN_UPDATE_SRC:-}" ]; then
         # install.sh already downloaded and verified this release
         top="$TEBIAN_UPDATE_SRC"
     elif [ "$TEBIAN_CHANNEL" = main ]; then
-        warn "Channel: main (development branch, unverified)" >&2
+        warn "Channel: main (development branch, UNSIGNED and unverified)" >&2
         curl -fsSL -o "$tarball" "$TEBIAN_GH/archive/refs/heads/main.tar.gz" ||
             { echo -e "${RED}[update]${NC} Download failed" >&2; return 1; }
     else
-        tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$TEBIAN_GH/releases/latest" |
-              sed -n 's|.*/releases/tag/||p') || true
+        tag="${TEBIAN_RELEASE_TAG:-}"
+        if [ -z "$tag" ]; then
+            tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$TEBIAN_GH/releases/latest" |
+                  sed -n 's|.*/releases/tag/||p') || true
+        fi
         if [ -z "$tag" ]; then
             echo -e "${RED}[update]${NC} Could not reach GitHub to find the latest release." >&2
             return 1
         fi
+        if [[ ! "$tag" =~ ^v[0-9][0-9A-Za-z.~+-]*$ ]]; then
+            echo -e "${RED}[update]${NC} Unexpected release tag '$tag' — refusing." >&2
+            return 1
+        fi
         echo -e "${GREEN}[update]${NC} Latest release: $tag" >&2
-        if ! curl -fsSL -o "$tarball" "$TEBIAN_GH/releases/download/$tag/tebian-src.tar.gz" ||
-           ! curl -fsSL -o "$work/SHA256SUMS" "$TEBIAN_GH/releases/download/$tag/SHA256SUMS"; then
-            echo -e "${RED}[update]${NC} Release $tag is missing tebian-src.tar.gz or SHA256SUMS." >&2
-            return 1
-        fi
-        expected=$(awk '$2 == "tebian-src.tar.gz" || $2 == "*tebian-src.tar.gz" { print $1 }' "$work/SHA256SUMS")
-        if [ -z "$expected" ]; then
-            echo -e "${RED}[update]${NC} SHA256SUMS for $tag has no entry for tebian-src.tar.gz — refusing." >&2
-            return 1
-        fi
-        if ! echo "$expected  $tarball" | sha256sum -c --quiet - >/dev/null 2>&1; then
-            echo -e "${RED}[update]${NC} Checksum mismatch — download corrupted or tampered with. Nothing was changed." >&2
-            return 1
-        fi
-        echo -e "${GREEN}[update]${NC} Checksum verified" >&2
+        for f in tebian-src.tar.gz SHA256SUMS SHA256SUMS.ed25519.sig SHA256SUMS.mldsa65.sig; do
+            if ! curl -fsSL -o "$work/$f" "$TEBIAN_GH/releases/download/$tag/$f"; then
+                echo -e "${RED}[update]${NC} Release $tag has no $f — it can't be verified, so it won't be installed." >&2
+                return 1
+            fi
+        done
+        tv_verify_sums "$work" || return 1
+        tv_check_file "$work" tebian-src.tar.gz || return 1
     fi
 
     if [ -z "${TEBIAN_UPDATE_SRC:-}" ]; then
@@ -127,6 +267,14 @@ fetch_tebian() {
        [ ! -d "$top/scripts" ] || [ ! -f "$top/VERSION" ]; then
         echo -e "${RED}[update]${NC} The downloaded archive doesn't look like Tebian." >&2
         return 1
+    fi
+    if [ -n "$tag" ]; then
+        # A validly signed OLD release relabelled as the latest one is refused
+        version=$(tr -d '[:space:]' < "$top/VERSION")
+        if [ "v$version" != "$tag" ]; then
+            echo -e "${RED}[update]${NC} Release $tag contains version $version — refusing a mislabelled release." >&2
+            return 1
+        fi
     fi
     echo "$top"
 }
@@ -250,7 +398,19 @@ elif [ -n "$GIT_MODE" ]; then
     migrate_tracked_conf
     # --ff-only never merges over local commits; uncommitted edits that
     # collide make git refuse, which is the right outcome
-    git -C "$TEBIAN_DIR" pull --ff-only || fail "git pull failed — nothing else was changed. Resolve it in $TEBIAN_DIR."
+    FLEET_SIGNERS="${MACHINE_CONF%/*}/fleet-allowed-signers"
+    if [ -f "$FLEET_SIGNERS" ]; then
+        # Fleet: fetch, check the signature on the new tip, and only then
+        # move to it — an unsigned or foreign-signed push changes nothing
+        git -C "$TEBIAN_DIR" fetch --quiet || fail "git fetch failed — nothing was changed."
+        tv_git_verify "$TEBIAN_DIR" '@{u}' "$FLEET_SIGNERS" ||
+            fail "The fleet repo's new commit isn't signed by an allowed key ($FLEET_SIGNERS) — nothing was changed."
+        git -C "$TEBIAN_DIR" merge --ff-only --quiet '@{u}' ||
+            fail "git merge failed — nothing else was changed. Resolve it in $TEBIAN_DIR."
+    else
+        warn "No $FLEET_SIGNERS: pulling without signature checks (a dev checkout, or a fleet installed before signed fleets)."
+        git -C "$TEBIAN_DIR" pull --ff-only || fail "git pull failed — nothing else was changed. Resolve it in $TEBIAN_DIR."
+    fi
     git -C "$TEBIAN_DIR" ls-files | grep -vx 'tebian.conf' > "$WORK/shipped" || true
 elif [ -L "$TEBIAN_DIR" ]; then
     # install.sh --local links ~/Tebian to a working copy; pouring a release

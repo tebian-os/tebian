@@ -252,7 +252,7 @@ if [ -d "$TEBIAN_DIR/scripts" ]; then
         # Skip installer-only scripts and directories
         [ -d "$script" ] && continue
         case "$name" in
-            desktop.sh|build-iso.sh|uninstall.sh|tebian-installer|test-vm.sh) continue ;;
+            desktop.sh|build-iso.sh|uninstall.sh|tebian-installer|test-vm.sh|sign-release.sh) continue ;;
             *) cp "$script" "$LOCAL_BIN/" ;;
         esac
     done

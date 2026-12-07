@@ -440,6 +440,29 @@ else
     fail "update: boot image not rebuilt for a changed splash (or rebuilt every time)"
 fi
 
+# Release signature checks: install.sh and tebian-update carry the same
+# verification code and the same public keys, and those keys are keys/
+verify_block() { sed -n '/^# >>> tebian-release-verify/,/^# <<< tebian-release-verify/p' "$1"; }
+if [ -n "$(verify_block install.sh)" ] &&
+   [ "$(verify_block install.sh)" = "$(verify_block scripts/tebian-update)" ]; then
+    pass "release verify: install.sh and tebian-update share one verification block"
+else
+    fail "release verify: the tebian-release-verify blocks in install.sh and tebian-update differ"
+fi
+if ( eval "$(verify_block install.sh | grep -E '^TEBIAN_(ED25519|MLDSA65)_PUB=' -A60 |
+             sed -n '/^TEBIAN_ED25519_PUB=/p; /^TEBIAN_MLDSA65_PUB=/,/END PUBLIC KEY-----"$/p')"
+     [ "$TEBIAN_ED25519_PUB" = "$(cut -d' ' -f1,2 keys/tebian-release-ed25519.pub)" ] &&
+     [ "$TEBIAN_MLDSA65_PUB" = "$(cat keys/tebian-release-mldsa65.pub.pem)" ] ); then
+    pass "release verify: embedded public keys match keys/"
+else
+    fail "release verify: embedded public keys differ from keys/"
+fi
+if bash "$ROOT/tests/release-verify.sh"; then
+    pass "release verify: signed release accepted, tampered ones refused (tests/release-verify.sh)"
+else
+    fail "release verify: tests/release-verify.sh"
+fi
+
 # tebian-update over an install of every earlier release (skips with a
 # note where the release tags or sway are missing)
 if bash "$ROOT/tests/upgrade.sh"; then
