@@ -1,0 +1,10 @@
+# Tebian — resets a Realtek USB Wi-Fi stick whose firmware has hung.
+# Started by 90-tebian-wifi.rules when such a stick appears; it sleeps on the
+# kernel log and stops by itself once no stick is left.
+[Unit]
+Description=Tebian Wi-Fi guard (Realtek USB stick hang recovery)
+
+[Service]
+ExecStart=/usr/local/bin/tebian-wifi-guard watch
+# The kernel log reader is cheap, but keep it out of the way regardless
+Nice=10

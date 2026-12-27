@@ -290,7 +290,7 @@ fi
 # Plain Debian: nothing of the desktop, and a boot that shows its messages
 extras=""
 disk_cat /var/lib/dpkg/status > dpkg-status
-for pkg in sway swayfx greetd plymouth waybar fuzzel kitty; do
+for pkg in sway swayfx greetd plymouth thermald waybar fuzzel kitty; do
     grep -qx "Package: $pkg" dpkg-status && extras+=" package $pkg;"
 done
 for f in "/home/$VM_USER/Tebian" /usr/local/bin/tebian-session /usr/local/bin/tebian-bootstrap /usr/share/plymouth/themes/tebian; do

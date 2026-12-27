@@ -320,6 +320,12 @@ if [[ "$CHOICE" =~ "Desktop" ]]; then
             sudo systemctl enable tlp 2>/dev/null || true
             echo "  TLP enabled for battery optimization"
         fi
+
+        # Intel laptops: full speed instead of the cautious power limit
+        if tebian_wants_thermald; then
+            echo "  Installing Intel laptop performance (thermald)..."
+            sudo apt install -y thermald 2>&1 || echo "  ⚠ Optional package failed: $?"
+        fi
         
         # === CONFIGURE DESKTOP EXPERIENCE ===
         echo ""

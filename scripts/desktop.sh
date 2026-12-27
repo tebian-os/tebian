@@ -84,6 +84,8 @@ PACKAGES=(
     xdg-utils
     libnotify-bin mako-notifier
     grim slurp wl-clipboard wtype
+    # Wi-Fi power saving per adapter (tebian-wifi-guard)
+    iw
     brightnessctl wob
     xdg-desktop-portal-wlr
     lxpolkit
@@ -306,6 +308,18 @@ sudo udevadm control --reload 2>/dev/null || true
 # Realtek rtw88 Wi-Fi: keeps its firmware out of the power-save state it
 # hangs in (see the file)
 sudo install -o root -g root -m 644 -D "$TEBIAN_DIR/configs/modprobe/tebian-wifi.conf" /etc/modprobe.d/tebian-wifi.conf
+# Realtek USB Wi-Fi sticks: power saving off, and reset when the firmware
+# hangs (see tebian-wifi-guard). Root-owned for the same reason as the probe
+sudo install -o root -g root -m 755 "$TEBIAN_DIR/scripts/tebian-wifi-guard" /usr/local/bin/tebian-wifi-guard
+sudo install -o root -g root -m 644 "$TEBIAN_DIR/configs/udev/90-tebian-wifi.rules" /etc/udev/rules.d/90-tebian-wifi.rules
+sudo install -o root -g root -m 644 "$TEBIAN_DIR/configs/systemd/tebian-wifi-watch.service" /etc/systemd/system/tebian-wifi-watch.service
+sudo install -o root -g root -m 644 -D "$TEBIAN_DIR/configs/systemd/tebian-wifi-tlp.conf" /etc/systemd/system/tlp.service.d/tebian-wifi.conf
+sudo systemctl daemon-reload 2>/dev/null || true
+sudo udevadm control --reload 2>/dev/null || true
+if /usr/local/bin/tebian-wifi-guard present; then
+    sudo /usr/local/bin/tebian-wifi-guard power-save-off
+    sudo systemctl start tebian-wifi-watch.service 2>/dev/null || true
+fi
 
 if [ "$USE_GREETD" = true ]; then
     # Create greeter user if needed

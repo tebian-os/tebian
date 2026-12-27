@@ -143,6 +143,11 @@ if [ -f /etc/udev/rules.d/90-tebian-drive-doctor.rules ]; then
     sudo udevadm control --reload 2>/dev/null
 fi
 sudo rm -f /etc/fonts/conf.d/40-tebian-font-rendering.conf /etc/modprobe.d/tebian-wifi.conf
+sudo systemctl stop tebian-wifi-watch.service 2>/dev/null || true
+sudo rm -f /usr/local/bin/tebian-wifi-guard /etc/udev/rules.d/90-tebian-wifi.rules \
+           /etc/systemd/system/tebian-wifi-watch.service /etc/systemd/system/tlp.service.d/tebian-wifi.conf
+sudo rmdir /etc/systemd/system/tlp.service.d 2>/dev/null || true
+sudo systemctl daemon-reload 2>/dev/null || true
 step "Tebian helpers removed from /usr/local and /etc"
 
 # SwayFX (built by tebian-install-swayfx into its own prefix). Only the
@@ -329,8 +334,8 @@ echo "    - ~/Tebian (the source folder)"
 [ -d "$CONFIG_BACKUP" ] &&
     echo "    - Your previous Tebian configs, in ${CONFIG_BACKUP/#$HOME/~}"
 echo "    - Packages installed along the way that you may use elsewhere"
-echo "      (ufw, fail2ban, firejail, apparmor, tor, NetworkManager, fonts),"
-echo "      and apt repositories added for apps (e.g. Tailscale)"
+echo "      (ufw, fail2ban, firejail, apparmor, tor, thermald, NetworkManager,"
+echo "      fonts), and apt repositories added for apps (e.g. Tailscale)"
 [ -n "${ok_rule:-}" ] &&
     echo "    - Your sudo rule (sudo group or /etc/sudoers.d/tebian-sudo; password required)"
 [ -f /etc/apt/sources.list.d/tebian-backports.list ] &&

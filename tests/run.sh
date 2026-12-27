@@ -377,7 +377,7 @@ fi
 # tebian-update installs the tools the scripts call when an older install
 # lacks them — and only those: the section is run against stand-ins for
 # dpkg-query (everything installed but jq) and sudo (records its arguments)
-tools_section=$(sed -n '/^# --- 3a0\. Tools Tebian/,/^# --- 3a\. Packages the Modern bar/p' "$ROOT/scripts/tebian-update")
+tools_section=$(sed -n '/^# --- 3a0\. Tools Tebian/,/^# --- 3a0.\. Intel laptop speed/p' "$ROOT/scripts/tebian-update")
 base_pkgs=$(sed -n '/^PACKAGES=(/,/^)/p' "$ROOT/scripts/desktop.sh" | grep -v '^[[:space:]]*#')
 if [ -n "$tools_section" ] && (
     h=$(mktemp -d); trap 'rm -rf "$h"' EXIT
@@ -403,12 +403,149 @@ else
     fail "update: the base-tools step doesn't install exactly the missing tool, or lists a package desktop.sh doesn't"
 fi
 
+# thermald goes to Intel laptops and nothing else: made-up /proc and /sys
+if (
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+    # shellcheck disable=SC1091
+    . "$ROOT/scripts/tebian-common"
+    machine() {  # <vendor> <family> <model> [battery scope, - for none]
+        rm -rf "$t/hw"; mkdir -p "$t/hw/proc" "$t/hw/sys/class/power_supply/AC0"
+        printf 'processor\t: 0\nvendor_id\t: %s\ncpu family\t: %s\nmodel\t\t: %s\nmodel name\t: x\n' "$1" "$2" "$3" > "$t/hw/proc/cpuinfo"
+        echo Mains > "$t/hw/sys/class/power_supply/AC0/type"
+        [ "${4:--}" = - ] && return
+        mkdir "$t/hw/sys/class/power_supply/b"
+        echo Battery > "$t/hw/sys/class/power_supply/b/type"
+        echo "$4" > "$t/hw/sys/class/power_supply/b/scope"
+    }
+    wants() { ( set -euo pipefail; TEBIAN_HW_ROOT="$t/hw"; tebian_wants_thermald ); }
+    machine GenuineIntel 6 186 System;   wants || exit 1   # Raptor Lake laptop
+    rm "$t/hw/sys/class/power_supply/b/scope"; wants || exit 1   # most give no scope
+    mkdir -p "$t/hw/sys/devices/platform/thinkpad_acpi"
+    touch "$t/hw/sys/devices/platform/thinkpad_acpi/dytc_lapmode"; ! wants || exit 1
+    machine GenuineIntel 18 1 System;    wants || exit 1   # newer family, low model
+    machine GenuineIntel 6 37 System;    ! wants || exit 1 # before Sandy Bridge
+    machine GenuineIntel 15 6 System;    ! wants || exit 1 # Pentium 4
+    machine AuthenticAMD 25 80 System;   ! wants || exit 1
+    machine GenuineIntel 6 186;          ! wants || exit 1 # desktop PC
+    machine GenuineIntel 6 186 Device;   ! wants || exit 1 # ...with a wireless mouse
+    rm "$t/hw/proc/cpuinfo";             ! wants || exit 1
+); then
+    pass "thermald: wanted on Intel laptops only"
+else
+    fail "thermald: tebian_wants_thermald picks the wrong machines"
+fi
+
+# tebian-update installs it once, tries again after a failure, and leaves it
+# off for whoever removed it
+thermald_section=$(sed -n "/^# --- 3a0'\. Intel laptop speed/,/^# --- 3a\. Packages the Modern bar/p" "$ROOT/scripts/tebian-update")
+if [ -n "$thermald_section" ] && (
+    h=$(mktemp -d); trap 'rm -rf "$h"' EXIT
+    mkdir "$h/bin" "$h/state"
+    printf '#!/bin/sh\n:\n' > "$h/bin/sway"
+    printf '#!/bin/sh\nexit 1\n' > "$h/bin/dpkg-query"
+    printf '#!/bin/sh\necho "$*" >> "%s/log"\n[ "$1" = -v ] || [ ! -e "%s/broken" ]\n' "$h" "$h" > "$h/bin/sudo"
+    chmod +x "$h/bin/"*
+    echo 'tebian_wants_thermald() { [ ! -e "$STATE_DIR/../amd" ]; }' > "$h/bin/tebian-common"
+    step() { PATH="$h/bin:/usr/bin:/bin" STATE_DIR="$h/state" LOCAL_BIN="$h/bin" bash -c "set -euo pipefail; info() { :; }; warn() { :; }
+$thermald_section"; }
+    count() { grep -cx "apt-get install -y thermald" "$h/log"; }
+    touch "$h/amd"; step || exit 1; [ ! -e "$h/log" ] || exit 1
+    rm "$h/amd"; touch "$h/broken"; step || exit 1; [ "$(count)" = 1 ] || exit 1
+    rm "$h/broken"; step || exit 1; [ "$(count)" = 2 ] || exit 1
+    step || exit 1; [ "$(count)" = 2 ] || exit 1
+); then
+    pass "update: thermald is installed once on Intel laptops, and not put back after removal"
+else
+    fail "update: the thermald step installs on the wrong machine, gives up after a failure, or repeats"
+fi
+# shellcheck disable=SC2016
+if grep -q '\[ "$MODE" = desktop \] && (.*tebian_wants_thermald' "$ROOT/scripts/tebian-installer" &&
+   grep -q tebian_wants_thermald "$ROOT/scripts/tebian-onboard" &&
+   grep -q tebian_wants_thermald "$ROOT/scripts/tebian-settings.d/perf.sh"; then
+    pass "thermald: installer (desktop only), first-run setup and Settings use the same rule"
+else
+    fail "thermald: an install path is missing it, or the server install gets it"
+fi
+
 # What the Desktop & UI switches do to real windows (its own hidden sway;
 # skips with a note where sway or a terminal is missing)
 if bash "$ROOT/tests/desktop.sh"; then
     pass "desktop: switches change real windows (tests/desktop.sh)"
 else
     fail "desktop: tests/desktop.sh"
+fi
+
+# The Realtek USB Wi-Fi guard: power saving off for those sticks only, and a
+# hung stick reset after 5 failures in 30 s — not before, at most once in
+# 5 minutes, and never a 4th time within half an hour. Fed a recorded hang
+# against a made-up /sys; nothing real is touched
+if (
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+    G="$ROOT/scripts/tebian-wifi-guard"
+    mkdir -p "$t/sys/bus/usb/drivers/rtw_8822bu" "$t/sys/bus/pci/drivers/iwlwifi" "$t/bin" \
+             "$t/sys/bus/usb/devices/1-3"
+    for i in wlx0:usb/drivers/rtw_8822bu wlp1:pci/drivers/iwlwifi; do
+        mkdir -p "$t/sys/class/net/${i%%:*}/phy80211" "$t/sys/class/net/${i%%:*}/device"
+        ln -s "$t/sys/bus/${i#*:}" "$t/sys/class/net/${i%%:*}/device/driver"
+    done
+    echo 1 > "$t/sys/bus/usb/devices/1-3/authorized"
+    printf '#!/bin/sh\necho "$*" >> %s/iw.log\n' "$t" > "$t/bin/iw"
+    printf '#!/bin/sh\n' > "$t/bin/loginctl"
+    chmod +x "$t/bin/"*
+    export TEBIAN_WIFI_SYS="$t/sys" TEBIAN_WIFI_PATH="$t/bin:/usr/bin:/bin" TEBIAN_WIFI_RESET_PAUSE=0 TEBIAN_WIFI_SETTLE=0
+
+    bash "$G" power-save-off || exit 1
+    [ "$(cat "$t/iw.log")" = "dev wlx0 set power_save off" ] || exit 1
+    bash "$G" present || exit 1
+
+    hang() { local s; for s in "$@"; do printf '[%6d.123456] rtw_8822bu 1-3:1.0: failed to get tx report from firmware\n' "$s"; done; }
+    {
+        printf '[  100.000000] usb 1-1: some other kernel line\n'
+        hang 100 102 104 106          # 4 in 30 s: not yet
+        hang 140 142 144 146          # the first ones aged out: 4 in the window
+        hang 148                      # 5 in 30 s: reset 1
+        hang 150 152 154 156 158      # right after the reset: no second one
+        hang 500 502 504 506 508      # 6 minutes on: reset 2
+        hang 900 902 904 906 908      # reset 3
+        hang 1300 1302 1304 1306 1308 # 3 resets in 30 min didn't help: give up
+        hang 1700 1702 1704 1706 1708 # given up: silent
+        printf '[ 1800.000000] usb 1-3: USB disconnect, device number 2\n'
+    } > "$t/kmsg"
+    out=$(TEBIAN_WIFI_KMSG="$t/kmsg" bash "$G" watch) || exit 1
+    # Exactly when: the 5th failure in a window, then 6+ minutes apart
+    [ "$(grep -oE '^(Resetting|Giving up on) 1-3.* at [0-9]+s' <<< "$out" | grep -oE '[0-9]+s$' | tr '\n' ' ')" = "148s 508s 908s 1308s " ] || exit 1
+    [ "$(grep -c 'froze and was restarted' <<< "$out")" = 3 ] || exit 1
+    [ "$(grep -c 'keeps freezing' <<< "$out")" = 1 ] || exit 1
+    [ "$(cat "$t/sys/bus/usb/devices/1-3/authorized")" = 1 ] || exit 1   # back on after each reset
+
+    # Unplugged for good: the watcher ends instead of idling forever
+    rm -rf "$t/sys/class/net/wlx0"
+    out=$(printf '[ 5.000000] usb 1-3: USB disconnect, device number 2\n' > "$t/kmsg2"
+          TEBIAN_WIFI_KMSG="$t/kmsg2" bash "$G" watch) || exit 1
+    grep -q 'stopping' <<< "$out" || exit 1
+    ! bash "$G" present || exit 1
+); then
+    pass "wifi: the Realtek USB stick guard resets a hung stick 3 times at most, and only that stick's power saving"
+else
+    fail "wifi: tebian-wifi-guard resets too early, too often or not at all, or touches other Wi-Fi"
+fi
+
+# ...and reaches every install path; the udev rule and service are valid
+guard_files="scripts/tebian-wifi-guard configs/udev/90-tebian-wifi.rules configs/systemd/tebian-wifi-watch.service configs/systemd/tebian-wifi-tlp.conf"
+missing=""
+for f in $guard_files; do
+    for p in scripts/tebian-update scripts/desktop.sh scripts/tebian-installer; do
+        grep -q "${f##*/}" "$ROOT/$p" || missing+=" ${f##*/} in $p;"
+    done
+done
+grep -q "90-tebian-wifi.rules" "$ROOT/scripts/uninstall.sh" || missing+=" uninstall;"
+if command -v udevadm >/dev/null && udevadm verify --help >/dev/null 2>&1; then
+    udevadm verify --no-style "$ROOT/configs/udev/90-tebian-wifi.rules" >/dev/null 2>&1 || missing+=" udevadm verify;"
+fi
+if [ -z "$missing" ]; then
+    pass "wifi: the USB stick guard is installed by setup, installer and update, and removed by uninstall"
+else
+    fail "wifi: USB stick guard —$missing"
 fi
 
 # The boot image is rebuilt when the splash it was built with has changed —

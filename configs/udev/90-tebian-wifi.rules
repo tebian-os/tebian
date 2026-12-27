@@ -1,0 +1,15 @@
+# Tebian — Realtek USB Wi-Fi sticks (rtw88: rtw_8822bu, rtw_8821cu, ...).
+# See /usr/local/bin/tebian-wifi-guard for the two firmware faults this
+# works around.
+#
+# A stick appears: power saving off (the kernel turns it on for every new
+# adapter), and the hang watcher started — only while such a stick exists.
+ACTION=="add", SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", DRIVERS=="rtw_8*u", \
+    RUN+="/usr/local/bin/tebian-wifi-guard power-save-off", \
+    TAG+="systemd", ENV{SYSTEMD_WANTS}+="tebian-wifi-watch.service"
+
+# The laptop goes on or off mains power: TLP (85-tlp.rules, which runs
+# before this file) turns Wi-Fi power saving on for battery; turn it back
+# off for these sticks. Only the mains adapter, not every battery update.
+ACTION=="change", SUBSYSTEM=="power_supply", ATTR{type}=="Mains", \
+    RUN+="/usr/local/bin/tebian-wifi-guard power-save-off"

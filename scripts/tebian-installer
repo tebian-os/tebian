@@ -1439,7 +1439,7 @@ APT
             firmware-atheros firmware-bnx2 firmware-bnx2x \
             firmware-brcm80211 firmware-libertas firmware-misc-nonfree \
             firmware-zd1211 firmware-mediatek firmware-amd-graphics \
-            firmware-sof-signed wireless-regdb rfkill
+            firmware-sof-signed wireless-regdb rfkill iw
 
         # ── Hardware auto-detection (like standard Debian installer) ──
         echo 52; echo "# Detecting hardware..."
@@ -1465,6 +1465,14 @@ APT
             echo 54; echo "# Laptop detected — installing power management..."
             chroot_apt_install tlp powertop
             chroot "$TARGET" systemctl enable tlp >> "$INSTALL_LOG" 2>&1
+        fi
+
+        # Intel laptops run at a fraction of their speed without it (see
+        # tebian_wants_thermald). Desktop only: a server stays plain Debian
+        # shellcheck disable=SC1091
+        if [ "$MODE" = desktop ] && ( . "$TEBIAN_SRC/scripts/tebian-common" && tebian_wants_thermald ); then
+            chroot_apt_install thermald
+            chroot "$TARGET" systemctl enable thermald >> "$INSTALL_LOG" 2>&1
         fi
 
         echo 55; echo "# Installing system tools..."
@@ -2006,6 +2014,17 @@ GTK4EOF
             # state it hangs in (see the file)
             install -o root -g root -m 644 -D "$TEBIAN_SRC/configs/modprobe/tebian-wifi.conf" \
                 "$TARGET/etc/modprobe.d/tebian-wifi.conf"
+            # Realtek USB Wi-Fi sticks: power saving off, and reset when
+            # the firmware hangs (see tebian-wifi-guard). The udev rule
+            # starts the watcher service only while such a stick is present
+            install -o root -g root -m 755 "$TEBIAN_SRC/scripts/tebian-wifi-guard" \
+                "$TARGET/usr/local/bin/tebian-wifi-guard"
+            install -o root -g root -m 644 "$TEBIAN_SRC/configs/udev/90-tebian-wifi.rules" \
+                "$TARGET/etc/udev/rules.d/90-tebian-wifi.rules"
+            install -o root -g root -m 644 -D "$TEBIAN_SRC/configs/systemd/tebian-wifi-watch.service" \
+                "$TARGET/etc/systemd/system/tebian-wifi-watch.service"
+            install -o root -g root -m 644 -D "$TEBIAN_SRC/configs/systemd/tebian-wifi-tlp.conf" \
+                "$TARGET/etc/systemd/system/tlp.service.d/tebian-wifi.conf"
 
             # Default bar stats to OFF (user can enable in Settings > Screen)
             mkdir -p "$user_home/.config/tebian"
