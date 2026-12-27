@@ -788,6 +788,10 @@ hardware_detect_menu() {
             inst "Power management (TLP)" tlp powertop &&
                 sudo systemctl enable tlp 2>/dev/null
         fi
+        # Intel laptops: the power limits the maker intended
+        if ( . "$HOME/.local/bin/tebian-common" && tebian_wants_thermald ); then
+            inst "Intel laptop performance (thermald)" thermald
+        fi
 
         echo ""
         echo "========================================="

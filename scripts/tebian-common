@@ -571,6 +571,35 @@ detect_hardware() {
     return 0
 }
 
+# Should this machine run thermald? Many Intel laptops boot with a cautious
+# power limit and expect the maker's Windows software to raise it. Without
+# thermald, which reads the maker's own limits from the firmware, it stays: an
+# i5-13500H (45 W) was held at 15 W, under half its speed. AMD manages this in
+# firmware. Skipped: Intel older than Sandy Bridge, and ThinkPads that do it
+# themselves (dytc_lapmode), where thermald refuses to run.
+# Used by tebian-installer, tebian-onboard, tebian-update and Settings.
+tebian_wants_thermald() {
+    local root="${TEBIAN_HW_ROOT:-}" vendor family model bat battery=""
+    vendor=$(awk -F': *' '/^vendor_id/ { print $2; exit }' "$root/proc/cpuinfo" 2>/dev/null) || return 1
+    [ "$vendor" = GenuineIntel ] || return 1
+    family=$(awk -F': *' '/^cpu family/ { print $2; exit }' "$root/proc/cpuinfo")
+    model=$(awk -F': *' '/^model[[:space:]]*:/ { print $2; exit }' "$root/proc/cpuinfo")
+    # Family 6 up to 2025; newer chips use 18 and up, and count models from
+    # zero again. 15 is the Pentium 4
+    if [ "${family:-0}" -eq 6 ]; then
+        [ "${model:-0}" -ge 42 ] || return 1
+    else
+        [ "${family:-0}" -ge 18 ] || return 1
+    fi
+    [ ! -e "$root/sys/devices/platform/thinkpad_acpi/dytc_lapmode" ] || return 1
+    # A wireless mouse is a battery too, but with scope "Device"
+    for bat in "$root"/sys/class/power_supply/*; do
+        [ "$(cat "$bat/type" 2>/dev/null)" = Battery ] || continue
+        [ "$(cat "$bat/scope" 2>/dev/null)" = Device ] || battery=yes
+    done
+    [ -n "$battery" ]
+}
+
 # ==============================================================================
 # SETTINGS BLOCKS IN config.user
 # Settings-owned sway lines live between two marker comments:

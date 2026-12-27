@@ -390,6 +390,11 @@ queue_root scripts/tebian-drive-probe         /usr/local/bin/tebian-drive-probe 
 queue_root configs/udev/90-tebian-drive-doctor.rules /etc/udev/rules.d/90-tebian-drive-doctor.rules 644 yes
 # Realtek rtw88 Wi-Fi firmware hang (takes effect at the next boot)
 queue_root configs/modprobe/tebian-wifi.conf   /etc/modprobe.d/tebian-wifi.conf   644 yes
+# Realtek USB Wi-Fi sticks: power saving off, and reset when the firmware hangs
+queue_root scripts/tebian-wifi-guard          /usr/local/bin/tebian-wifi-guard   755 yes
+queue_root configs/udev/90-tebian-wifi.rules  /etc/udev/rules.d/90-tebian-wifi.rules 644 yes
+queue_root configs/systemd/tebian-wifi-watch.service /etc/systemd/system/tebian-wifi-watch.service 644 yes
+queue_root configs/systemd/tebian-wifi-tlp.conf /etc/systemd/system/tlp.service.d/tebian-wifi.conf 644 yes
 # Boot splash, where Tebian's is installed (pictures arrived with 3.7.7)
 if [ -f /usr/share/plymouth/themes/tebian/tebian.script ]; then
     for f in "$TEBIAN_DIR"/assets/plymouth/tebian/*; do
@@ -420,12 +425,20 @@ if [ "${#ROOT_DST[@]}" -gt 0 ]; then
     info "System files to refresh:"
     for dst in "${ROOT_DST[@]}"; do echo "    $dst"; done
     if sudo -v; then
-        udev_changed=""
+        udev_changed="" systemd_changed="" wifi_changed=""
         for i in "${!ROOT_DST[@]}"; do
             sudo install -o root -g root -m "${ROOT_MODE[$i]}" -D "${ROOT_SRC[$i]}" "${ROOT_DST[$i]}"
             [[ "${ROOT_DST[$i]}" == /etc/udev/* ]] && udev_changed=1
+            [[ "${ROOT_DST[$i]}" == /etc/systemd/* ]] && systemd_changed=1
+            [[ "${ROOT_DST[$i]}" == *tebian-wifi* ]] && wifi_changed=1
         done
         [ -n "$udev_changed" ] && sudo udevadm control --reload 2>/dev/null
+        [ -n "$systemd_changed" ] && sudo systemctl daemon-reload 2>/dev/null
+        # A stick plugged in now would otherwise wait for a replug or reboot
+        if [ -n "$wifi_changed" ] && /usr/local/bin/tebian-wifi-guard present; then
+            sudo /usr/local/bin/tebian-wifi-guard power-save-off
+            sudo systemctl start tebian-wifi-watch.service 2>/dev/null || true
+        fi
         info "System files refreshed"
     else
         warn "No sudo — system files not refreshed. Run tebian-update in a terminal to finish."
@@ -482,7 +495,7 @@ fi
 # and only on a sway desktop — never the apps from the base list (terminal,
 # launcher, notifications), which are the user's to replace or remove.
 # tests/run.sh keeps this list inside desktop.sh's base packages.
-BASE_TOOLS="jq grim slurp wl-clipboard wtype brightnessctl wob libnotify-bin xdg-utils curl"
+BASE_TOOLS="jq grim slurp wl-clipboard wtype brightnessctl wob libnotify-bin xdg-utils curl iw"
 if command -v sway >/dev/null || [ -x /opt/tebian-swayfx/bin/sway ]; then
     TOOLS_MISSING=()
     for pkg in $BASE_TOOLS; do
@@ -498,6 +511,29 @@ if command -v sway >/dev/null || [ -x /opt/tebian-swayfx/bin/sway ]; then
             done
         else
             warn "No sudo — skipped installing ${TOOLS_MISSING[*]}. Run tebian-update in a terminal."
+        fi
+    fi
+fi
+
+# --- 3a0'. Intel laptop speed -----------------------------------------------------
+# Older installs have no thermald, which many Intel laptops need to
+# run at full speed (see tebian_wants_thermald). Offered once: whoever removes
+# it afterwards isn't given it back by the next update
+THERMALD_DONE="$STATE_DIR/thermald-offered"
+# shellcheck disable=SC1091
+if [ ! -e "$THERMALD_DONE" ] &&
+   { command -v sway >/dev/null || [ -x /opt/tebian-swayfx/bin/sway ]; } &&
+   ( . "$LOCAL_BIN/tebian-common" && tebian_wants_thermald ) 2>/dev/null; then
+    if dpkg-query -W -f='${Status}' thermald 2>/dev/null | grep -q "ok installed"; then
+        touch "$THERMALD_DONE"
+    else
+        info "Intel laptop: installing thermald, so the processor can run at full speed"
+        if ! sudo -v; then
+            warn "No sudo — skipped installing thermald. Run tebian-update in a terminal."
+        elif sudo apt-get install -y thermald; then
+            touch "$THERMALD_DONE"
+        else
+            warn "Could not install thermald"
         fi
     fi
 fi

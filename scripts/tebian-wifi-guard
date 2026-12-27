@@ -1,0 +1,162 @@
+#!/bin/bash
+# ==============================================================================
+# TEBIAN WIFI GUARD
+# Keeps Realtek USB Wi-Fi sticks (the rtw88 driver: RTL8822BU, 8821CU,
+# 8822CU, 8723DU, 8812AU... e.g. TP-Link's Archer T3U) usable through two
+# faults of their firmware that no kernel so far has fixed:
+#
+#   tebian-wifi-guard power-save-off
+#       Wi-Fi power saving off for these sticks. In power-save the chip can
+#       fail to wake ("firmware failed to leave lps state") and the link
+#       crawls or drops. The kernel turns power saving on for every new
+#       adapter, and TLP turns it on whenever the laptop goes on battery, so
+#       this runs each time one of those happens (90-tebian-wifi.rules, and
+#       after TLP starts). Other Wi-Fi is left alone.
+#
+#   tebian-wifi-guard present
+#       Exit 0 when such a stick is plugged in.
+#
+#   tebian-wifi-guard watch
+#       Resets a stick whose firmware has hung. The hang shows as "failed to
+#       get tx report from firmware" about once a second; from then on the
+#       stick sends nothing, every scan is refused, and before this only a
+#       reboot brought it back. Turning the stick off and on at the USB
+#       level does the same in seconds, and NetworkManager reconnects.
+#
+# watch reads the kernel log as it is written (dmesg --follow-new): it
+# sleeps until the kernel says something, polls nothing, and is started by
+# udev only while such a stick is plugged in (tebian-wifi-watch.service).
+# It resets after several failures within half a minute, at most once in
+# five minutes, and gives up after three resets in half an hour rather than
+# reset forever — with a notification each time it acts.
+#
+# Runs as root (resetting USB needs it), so it lives root-owned in
+# /usr/local/bin like tebian-drive-probe, never in the user's ~/.local/bin.
+# ==============================================================================
+set -uo pipefail
+
+# udev and systemd hand programs a minimal PATH
+PATH=${TEBIAN_WIFI_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+
+# Overridable for tests only
+SYS="${TEBIAN_WIFI_SYS:-/sys}"
+RESET_PAUSE="${TEBIAN_WIFI_RESET_PAUSE:-2}"
+SETTLE="${TEBIAN_WIFI_SETTLE:-5}"
+
+FAILS_TO_RESET=5      # "failed to get tx report" lines...
+FAIL_WINDOW=30        # ...within this many seconds = hung
+RESET_GAP=300         # never two resets of one stick closer than this
+GIVE_UP_RESETS=3      # this many resets...
+GIVE_UP_WINDOW=1800   # ...within this many seconds = resetting doesn't help
+
+# The rtw88 USB drivers are rtw_<chip>u: rtw_8822bu, rtw_8821cu, ...
+is_stick_driver() { [[ "$1" =~ ^rtw_8[0-9a-z]+u$ ]]; }
+
+# Wi-Fi interfaces driven by one of those sticks
+stick_ifaces() {
+    local net drv
+    for net in "$SYS"/class/net/*; do
+        [ -e "$net/phy80211" ] || continue
+        drv=$(readlink "$net/device/driver" 2>/dev/null) || continue
+        is_stick_driver "${drv##*/}" && echo "${net##*/}"
+    done
+}
+
+power_save_off() {
+    local iface
+    command -v iw >/dev/null || return 0
+    for iface in $(stick_ifaces); do
+        iw dev "$iface" set power_save off 2>/dev/null || true
+    done
+}
+
+# A desktop notification for whoever is logged in graphically; root has no
+# session bus of its own, so it is sent on the user's
+notify() {
+    local urgency="$1" body="$2" uid user
+    echo "$body"
+    command -v notify-send >/dev/null || return 0
+    for uid in $(loginctl list-users --no-legend 2>/dev/null | awk '{print $1}'); do
+        [ -S "/run/user/$uid/bus" ] || continue
+        user=$(id -nu "$uid" 2>/dev/null) || continue
+        runuser -u "$user" -- env DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+            notify-send -u "$urgency" -a "Tebian" "Wi-Fi adapter" "$body" 2>/dev/null || true
+    done
+}
+
+# Off and on at the USB level: the kernel drops the device and finds it
+# again, the driver reloads its firmware, NetworkManager reconnects
+reset_stick() {
+    local auth="$SYS/bus/usb/devices/$1/authorized"
+    [ -w "$auth" ] || { echo "No $auth — can't reset $1"; return 1; }
+    echo 0 > "$auth"
+    sleep "$RESET_PAUSE"
+    echo 1 > "$auth"
+}
+
+watch() {
+    # Per stick (USB device, like 1-3): recent failure times, reset times
+    local -A fails=() resets=() gave_up=()
+    local line now text drv usbdev keep t n last
+    # dmesg's own clock (seconds since boot) keeps time without a fork per line
+    local re='^\[ *([0-9]+)\.[0-9]+\] (.*)$'
+    local fail_re='^(rtw_8[0-9a-z]+u) ([0-9]+-[0-9.]+):[0-9.]+: failed to get tx report from firmware'
+
+    while IFS= read -r line; do
+        [[ "$line" =~ $re ]] || continue
+        now=${BASH_REMATCH[1]} text=${BASH_REMATCH[2]}
+
+        # A stick unplugged for good: nothing left to watch. udev starts this
+        # again when one is plugged in (our own resets come back within
+        # seconds, so look a moment later)
+        if [[ "$text" == *"USB disconnect"* ]]; then
+            sleep "$SETTLE"
+            [ -n "$(stick_ifaces)" ] || { echo "No Realtek USB Wi-Fi left — stopping"; exit 0; }
+            continue
+        fi
+
+        [[ "$text" =~ $fail_re ]] || continue
+        drv=${BASH_REMATCH[1]} usbdev=${BASH_REMATCH[2]}
+        [ -z "${gave_up[$usbdev]:-}" ] || continue
+
+        # Failures still inside the window, this one included
+        keep="" n=0
+        for t in ${fails[$usbdev]:-} "$now"; do
+            [ $((now - t)) -le "$FAIL_WINDOW" ] && { keep+="$t "; n=$((n + 1)); }
+        done
+        fails[$usbdev]=$keep
+        [ "$n" -ge "$FAILS_TO_RESET" ] || continue
+
+        # Resets still inside the give-up window; t ends as the latest
+        keep="" n=0 t=""
+        for last in ${resets[$usbdev]:-}; do
+            [ $((now - last)) -le "$GIVE_UP_WINDOW" ] && { keep+="$last "; n=$((n + 1)); t=$last; }
+        done
+        resets[$usbdev]=$keep
+        # Just reset: the failures still arriving are from before it took
+        if [ -n "$t" ] && [ $((now - t)) -lt "$RESET_GAP" ]; then
+            continue
+        fi
+        if [ "$n" -ge "$GIVE_UP_RESETS" ]; then
+            gave_up[$usbdev]=1
+            echo "Giving up on $usbdev at ${now}s since boot: $n resets in ${GIVE_UP_WINDOW}s"
+            notify critical "The Wi-Fi adapter keeps freezing and restarting it isn't helping. Unplug it and plug it back in, or reboot."
+            continue
+        fi
+
+        fails[$usbdev]=""
+        resets[$usbdev]="$keep$now "
+        echo "Resetting $usbdev ($drv): $FAILS_TO_RESET+ failures in ${FAIL_WINDOW}s, at ${now}s since boot"
+        if reset_stick "$usbdev"; then
+            notify low "The Wi-Fi adapter ($drv) froze and was restarted. It reconnects in a few seconds."
+        fi
+    done < <(if [ -n "${TEBIAN_WIFI_KMSG:-}" ]; then cat "$TEBIAN_WIFI_KMSG"; else dmesg --follow-new --kernel; fi)
+}
+
+case "${1:-}" in
+    power-save-off) power_save_off ;;
+    # Exit status: is such a stick plugged in? (for installers and updates)
+    present)        [ -n "$(stick_ifaces)" ] ;;
+    watch)          watch ;;
+    *) echo "Usage: tebian-wifi-guard power-save-off|present|watch"; exit 1 ;;
+esac
